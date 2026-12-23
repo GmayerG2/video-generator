@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "scripts/**.txt"
+      - ".github/workflows/generate-video.yml"
   # Lets you trigger it manually from the Actions tab, choosing which script to render
   workflow_dispatch:
     inputs:

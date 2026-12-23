@@ -32,8 +32,28 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu
+      - name: Verify system media tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # GitHub-hosted Ubuntu images normally include FFmpeg already.
+          # Avoid a full apt index refresh on every run; it can stall on mirrors.
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "FFmpeg is missing; installing only the required packages."
+            sudo timeout 180s apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+            sudo timeout 180s apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          fi
+
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            echo "::error::FFmpeg is unavailable after installation."
+            exit 1
+          fi
+
+          ffmpeg -version | head -n 1
+          if command -v fc-match >/dev/null 2>&1; then
+            fc-match DejaVuSans | head -n 1
+          fi
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt

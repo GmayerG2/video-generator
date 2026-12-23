@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 import requests
 import edge_tts
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
 DEFAULT_VOICE = "en-US-AriaNeural"
 CANVAS_W, CANVAS_H = 1920, 1080
@@ -96,6 +96,90 @@ def synthesize_narration(text: str, voice: str, out_mp3: Path):
     asyncio.run(_synthesize(text, voice, out_mp3))
 
 
+def create_fallback_background(prompt: str, out_path: Path, width: int, height: int):
+    """Create a deterministic, stylized anime-like background when the free image API is unavailable."""
+    seed = sum(ord(ch) for ch in prompt) % 1_000_003
+    rng = random.Random(seed)
+    lower = prompt.lower()
+    dungeon = any(word in lower for word in ("dungeon", "cave", "monster", "shadow", "corridor", "boss"))
+    system = any(word in lower for word in ("system", "interface", "notification", "quest", "hologram"))
+
+    top = (7, 12, 29) if dungeon else (15, 22, 48)
+    bottom = (34, 47, 79) if dungeon else (74, 48, 76)
+    img = Image.new("RGB", (width, height))
+    pixels = img.load()
+    for y in range(height):
+        t = y / max(1, height - 1)
+        c = tuple(int(top[i] * (1 - t) + bottom[i] * t) for i in range(3))
+        for x in range(width):
+            pixels[x, y] = c
+
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow, "RGBA")
+    # Distant light source and atmospheric haze.
+    cx = int(width * (0.72 if dungeon else 0.5))
+    cy = int(height * 0.42)
+    for radius in range(int(min(width, height) * 0.34), 10, -18):
+        alpha = max(2, int(24 * (1 - radius / (min(width, height) * 0.36))))
+        gd.ellipse((cx-radius, cy-radius, cx+radius, cy+radius), fill=(54, 126, 255, alpha))
+    img = Image.alpha_composite(img.convert("RGBA"), glow).convert("RGB")
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # Perspective floor/wall geometry.
+    horizon = int(height * 0.64)
+    draw.polygon([(0, horizon), (width, horizon), (width, height), (0, height)], fill=(4, 7, 18, 150))
+    for k in range(-5, 6):
+        x = width // 2 + k * width // 10
+        draw.line((width // 2, horizon, x, height), fill=(93, 126, 190, 65), width=max(2, width // 700))
+    for j in range(1, 7):
+        y = horizon + int((height - horizon) * (j / 7) ** 1.7)
+        draw.line((0, y, width, y), fill=(100, 133, 195, 48), width=2)
+
+    # Tall ruined pillars and angular silhouettes.
+    if dungeon:
+        for side in (0, 1):
+            sx = 0 if side == 0 else width
+            for i in range(4):
+                pw = int(width * (0.055 + 0.012 * i))
+                ph = int(height * (0.30 + 0.08 * i))
+                x0 = (i * pw // 2) if side == 0 else width - (i + 1) * pw // 2
+                y0 = horizon - ph
+                draw.polygon([(x0, y0), (x0+pw, y0+int(ph*0.06)), (x0+pw, horizon+40), (x0, horizon+10)],
+                             fill=(8, 13, 28, 225))
+                draw.line((x0+pw//2, y0, x0+pw//2, horizon), fill=(89, 113, 160, 90), width=4)
+        # Distant ominous eye-like lights.
+        for _ in range(5):
+            ex = rng.randint(int(width*.18), int(width*.82))
+            ey = rng.randint(int(height*.25), int(height*.62))
+            draw.ellipse((ex-7, ey-4, ex+7, ey+4), fill=(255, 55, 75, 170))
+    else:
+        for _ in range(9):
+            x = rng.randint(0, width)
+            y = rng.randint(int(height*.35), int(height*.72))
+            rw = rng.randint(width//30, width//12)
+            draw.rectangle((x-rw//2, y, x+rw//2, height), fill=(9, 15, 31, 95))
+
+    # Floating particles.
+    for _ in range(180):
+        x, y = rng.randrange(width), rng.randrange(height)
+        r = rng.choice((2, 3, 4, 5))
+        draw.ellipse((x-r, y-r, x+r, y+r), fill=(112, 177, 255, rng.randint(25, 115)))
+
+    # System-style blue HUD elements without pretending to render readable text.
+    if system:
+        panel = (int(width*.58), int(height*.16), int(width*.91), int(height*.48))
+        draw.rounded_rectangle(panel, radius=18, fill=(4, 20, 48, 150), outline=(65, 171, 255, 210), width=4)
+        px0, py0, px1, py1 = panel
+        draw.line((px0+22, py0+62, px1-22, py0+62), fill=(73, 177, 255, 180), width=3)
+        for i, frac in enumerate((.78, .52, .91, .36)):
+            yy = py0 + 100 + i * 48
+            draw.rounded_rectangle((px0+24, yy, px0+24+int((px1-px0-50)*frac), yy+12),
+                                   radius=6, fill=(48, 151, 255, 155))
+
+    img = img.filter(ImageFilter.GaussianBlur(radius=1.2))
+    img.save(out_path, quality=92)
+
+
 def fetch_image(prompt: str, out_path: Path, width=CANVAS_W, height=CANVAS_H, retries=4):
     seed = random.randint(1, 999_999)
     styled_prompt = f"{prompt}{ANIME_STYLE_SUFFIX}"
@@ -113,11 +197,19 @@ def fetch_image(prompt: str, out_path: Path, width=CANVAS_W, height=CANVAS_H, re
             if out_path.stat().st_size > 5000:
                 return
             last_err = "image response too small"
+        except requests.HTTPError as e:  # noqa: BLE001
+            last_err = str(e)
+            status = getattr(e.response, "status_code", None)
+            if status in (401, 402, 403, 404):
+                print(f"  [image] provider returned HTTP {status}; switching to local fallback artwork.")
+                create_fallback_background(prompt, out_path, width, height)
+                return
         except Exception as e:  # noqa: BLE001
             last_err = str(e)
         print(f"  [image] attempt {attempt} failed ({last_err}), retrying...")
         time.sleep(3 * attempt)
-    raise RuntimeError(f"Failed to fetch image for prompt {prompt!r}: {last_err}")
+    print(f"  [image] provider unavailable ({last_err}); creating local fallback artwork.")
+    create_fallback_background(prompt, out_path, width, height)
 
 
 def run(cmd, **kwargs):

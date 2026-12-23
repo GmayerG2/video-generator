@@ -560,8 +560,8 @@ def main():
         background = prepare_background(image_path, CANVAS_W, CANVAS_H)
 
         print(f"  -> rendering animated scene ({duration:.1f}s, {int(duration*FPS)} frames)")
-        render_scene(background, rig, mouth_cues, blink_schedule, gesture_schedule, duration,
-                     audio_mp3, clip_path, char_scale=args.character_scale)
+        render_scene(background, mouth_cues, blink_schedule, gesture_schedule, duration,
+                     audio_mp3, clip_path)
         clip_paths.append(clip_path)
 
     print("\nConcatenating all scenes...")

@@ -307,7 +307,7 @@ def render_scene(background: Image.Image, rig: CharacterRig, mouth_cues, blink_s
         "-i", "-",
         "-i", str(audio_path),
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-shortest",
+        "-c:a", "aac",
         str(out_path), "-loglevel", "error",
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)

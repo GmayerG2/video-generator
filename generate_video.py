@@ -378,20 +378,20 @@ def prepare_background(image_path: Path, width, height) -> Image.Image:
     return img.crop((left, top, left + width, top + height))
 
 
-def render_scene(background: Image.Image, rig: CharacterRig, mouth_cues, blink_schedule,
+def render_scene(background: Image.Image, mouth_cues, blink_schedule,
                   gesture_schedule, duration: float, audio_path: Path, out_path: Path,
-                  char_scale=0.85, fps=FPS):
-    char_h = int(CANVAS_H * char_scale)
-    char_w = int(char_h * rig.canvas_size[0] / rig.canvas_size[1])
-    anchor_x = (CANVAS_W - char_w) // 2
-    anchor_y = CANVAS_H - char_h + 20
-
-    resized_cache = {
-        key: img.resize((char_w, char_h), Image.LANCZOS)
-        for key, img in rig.frames.items()
-    }
-
+                  fps=FPS):
+    """Render the manhwa scene artwork full-screen; there is no on-screen presenter."""
     total_frames = max(int(duration * fps), fps)
+
+    # Prepare a slightly oversized image once, then use a slow Ken Burns crop.
+    # This gives each scene gentle camera movement without covering the artwork.
+    zoom = 1.10
+    scaled_w = int(CANVAS_W * zoom)
+    scaled_h = int(CANVAS_H * zoom)
+    scaled = background.convert("RGB").resize((scaled_w, scaled_h), Image.LANCZOS)
+    max_x = max(0, scaled_w - CANVAS_W)
+    max_y = max(0, scaled_h - CANVAS_H)
 
     ffmpeg_cmd = [
         "ffmpeg", "-y",
@@ -404,26 +404,21 @@ def render_scene(background: Image.Image, rig: CharacterRig, mouth_cues, blink_s
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
 
-    bg_rgba = background.convert("RGBA")
-
-    for i in range(total_frames):
-        t = i / fps
-        mouth_state = mouth_state_at(mouth_cues, t) if mouth_cues else "closed"
-        eyes_state = "closed" if is_blinking(blink_schedule, t) else "open"
-        arm_state = arm_state_at(gesture_schedule, t)
-        char_img = resized_cache[(eyes_state, mouth_state, arm_state)]
-
-        bob = int(5 * math.sin(2 * math.pi * t / 2.6))
-        frame = bg_rgba.copy()
-        frame.alpha_composite(char_img, (anchor_x, anchor_y + bob))
-
-        proc.stdin.write(frame.convert("RGB").tobytes())
-
-    proc.stdin.close()
+    try:
+        for i in range(total_frames):
+            progress = i / max(1, total_frames - 1)
+            # A slow diagonal drift across the art, reversing on alternating scenes.
+            direction = 1 if (int(duration * 10) % 2 == 0) else -1
+            x = int(max_x * (progress if direction == 1 else 1 - progress))
+            y = int(max_y * (0.5 + 0.5 * math.sin(progress * math.pi)))
+            frame = scaled.crop((x, y, x + CANVAS_W, y + CANVAS_H))
+            proc.stdin.write(frame.tobytes())
+    finally:
+        if proc.stdin:
+            proc.stdin.close()
     proc.wait()
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg frame encoding failed for {out_path}")
-
 
 def concat_clips(clip_paths, out_path: Path, workdir: Path):
     list_file = workdir / "concat_list.txt"
@@ -449,7 +444,7 @@ def add_background_music(video_path: Path, music_path: Path, out_path: Path, vol
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Generate an animated talking-character video from a script.")
+    ap = argparse.ArgumentParser(description="Generate a narrated manhwa-style scene video from a script.")
     ap.add_argument("--script", required=True)
     ap.add_argument("--out", default="output/final_video.mp4")
     ap.add_argument("--voice", default=None)

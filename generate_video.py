@@ -180,7 +180,73 @@ def create_fallback_background(prompt: str, out_path: Path, width: int, height: 
     img.save(out_path, quality=92)
 
 
+def fetch_ai_horde_image(prompt: str, out_path: Path, width: int, height: int, timeout_seconds=180):
+    """Use AI Horde's anonymous community workers for genuinely generated scene art."""
+    base = "https://aihorde.net/api/v2"
+    headers = {
+        "apikey": "0000000000",
+        "Client-Agent": "MangaRecapGenerator:1.0:github-actions",
+        "Content-Type": "application/json",
+    }
+    # Horde workers commonly support dimensions in multiples of 64.
+    w = max(512, min(1024, (width // 64) * 64))
+    h = max(512, min(1024, (height // 64) * 64))
+    payload = {
+        "prompt": (
+            prompt + ", Korean manhwa webtoon panel, detailed ink line art, "
+            "dramatic cinematic composition, expressive characters, full scene illustration, "
+            "high contrast shading, no narrator, no presenter, no text, no watermark"
+        ),
+        "params": {
+            "width": w, "height": h, "steps": 20, "cfg_scale": 7.0,
+            "sampler_name": "k_euler_a", "n": 1
+        },
+        "nsfw": False,
+        "censor_nsfw": True,
+        "r2": True,
+    }
+    try:
+        response = requests.post(
+            f"{base}/generate/async", headers=headers, json=payload, timeout=45
+        )
+        response.raise_for_status()
+        request_id = response.json().get("id")
+        if not request_id:
+            print("  [image] AI Horde did not return a request ID.")
+            return False
+
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            time.sleep(5)
+            check = requests.get(f"{base}/generate/check/{request_id}", timeout=30)
+            check.raise_for_status()
+            state = check.json()
+            if state.get("faulted"):
+                print("  [image] AI Horde generation faulted.")
+                return False
+            if state.get("done"):
+                result = requests.get(f"{base}/generate/status/{request_id}", timeout=30)
+                result.raise_for_status()
+                generations = result.json().get("generations", [])
+                if not generations or not generations[0].get("img"):
+                    print("  [image] AI Horde finished without an image URL.")
+                    return False
+                image_response = requests.get(generations[0]["img"], timeout=90)
+                image_response.raise_for_status()
+                out_path.write_bytes(image_response.content)
+                if out_path.stat().st_size > 5000:
+                    print("  [image] generated with AI Horde.")
+                    return True
+                return False
+        print("  [image] AI Horde anonymous queue timed out; trying fallback provider.")
+    except Exception as e:  # noqa: BLE001
+        print(f"  [image] AI Horde unavailable ({e}); trying fallback provider.")
+    return False
+
+
 def fetch_image(prompt: str, out_path: Path, width=CANVAS_W, height=CANVAS_H, retries=4):
+    if fetch_ai_horde_image(prompt, out_path, width, height):
+        return
     seed = random.randint(1, 999_999)
     styled_prompt = f"{prompt}{ANIME_STYLE_SUFFIX}"
     url = (f"{POLLINATIONS_BASE}/{quote(styled_prompt)}?width={width}&height={height}"
